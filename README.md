@@ -1,5 +1,15 @@
 # Integrated Smart-Home Data Collection System (Shelly + SmartThings)
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Python](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#system-requirements)
+[![Release](https://img.shields.io/github/v/release/lime9903/data-collection?include_prereleases&label=Release)](https://github.com/lime9903/data-collection/releases)
+[![Last Commit](https://img.shields.io/github/last-commit/lime9903/data-collection)](https://github.com/lime9903/data-collection/commits/main)
+[![Cite](https://img.shields.io/badge/Cite-CITATION.cff-informational.svg)](CITATION.cff)
+<!-- Uncomment after minting a Zenodo DOI:
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.XXXXXXX.svg)](https://doi.org/10.5281/zenodo.XXXXXXX)
+-->
+
 Reference implementation and data-collection framework for the study
 *"Ambient sensor time-series data for occupancy and activity recognition in a
 laboratory workspace"* (Kim, Lee, Lee, Roh, & Hwang, 2026).
