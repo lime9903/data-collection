@@ -1,112 +1,175 @@
-# 🔌 통합 데이터 수집 시스템 (Shelly + SmartThings)
+# Integrated Smart-Home Data Collection System (Shelly + SmartThings)
 
-스마트 플러그 / 모션·도어 센서 / 스틱 청소기 / 카메라의 데이터를 한 프로세스에서 수집하고 데스크톱 대시보드로 보여주는 도구입니다.
+Reference implementation and data-collection framework for the study
+*"Ambient sensor time-series data for occupancy and activity recognition in a
+laboratory workspace"* (Kim, Lee, Lee, Roh, & Hwang, 2026).
 
-| 디바이스 | 수집 경로 | 주기 |
+The system simultaneously acquires high-frequency power measurements from
+Shelly smart plugs and event-driven / polled telemetry from SmartThings
+devices (plugs, motion sensors, contact sensors, stick vacuums, and cameras)
+within a single Python process. Data are written to per-device CSV files
+organized by date, and an optional desktop dashboard (Tkinter) provides
+real-time monitoring.
+
+The code is released under the MIT License to support reproducibility of the
+associated publication.
+
+## Supported Devices and Sampling Strategy
+
+| Device | Acquisition Path | Sampling Interval |
 |---|---|---|
-| Shelly 플러그 (`SMP01`~`SMP12`) | 로컬 HTTP (Gen2 RPC / Gen1 /status) | 1 초 |
-| SmartThings 플러그 (`SMP13`~`SMP19`) | SmartThings REST `/devices/{id}/status` + `/history/devices` | 60 초 + 이벤트 history |
-| Motion (`MS*`) | SmartThings `/history/devices` | 60 초 |
-| Door (`DS*`) | SmartThings `/history/devices` | 60 초 |
-| Stick Vacuum | SmartThings `/devices/{id}/status` (powerConsumptionReport) | 60 초 |
-| Camera | SmartThings `/history/devices` (motion/sound 이벤트) | 60 초 |
+| Shelly smart plug (`SMP01`–`SMP12`) | Local HTTP (Gen2 RPC / Gen1 `/status`) | 1 s |
+| SmartThings smart plug (`SMP13`–`SMP19`) | SmartThings REST `/devices/{id}/status` + `/history/devices` | 60 s (polling) + event history |
+| Motion sensor (`MS*`) | SmartThings `/history/devices` | 60 s (event-driven) |
+| Contact / door sensor (`DS*`) | SmartThings `/history/devices` | 60 s (event-driven) |
+| Stick vacuum | SmartThings `/devices/{id}/status` (`powerConsumptionReport`) | 60 s |
+| Camera | SmartThings `/history/devices` (motion / sound events) | 60 s |
 
 ---
 
-## 📋 목차
+## Table of Contents
 
-1. [시작하기](#-시작하기)
-2. [실행 방법](#%EF%B8%8F-실행-방법)
-3. [데이터 저장 구조](#-데이터-저장-구조)
-4. [모니터링](#-모니터링)
-5. [데이터 분석 예시](#-데이터-분석-예시)
-6. [문제 해결](#-문제-해결)
+1. [System Requirements](#system-requirements)
+2. [Installation](#installation)
+3. [Configuration](#configuration)
+4. [Running the Collector](#running-the-collector)
+5. [Data Output Structure](#data-output-structure)
+6. [Monitoring](#monitoring)
+7. [Analysis Examples](#analysis-examples)
+8. [Troubleshooting](#troubleshooting)
+9. [Operational Notes](#operational-notes)
+10. [Citation](#citation)
+11. [License](#license)
+12. [Acknowledgments](#acknowledgments)
 
 ---
 
-## 🚀 시작하기
+## System Requirements
 
-### 1. 필요한 패키지 설치
+- Python 3.9 or later
+- Windows 10/11, macOS, or Linux (tested primarily on Windows 10/11)
+- Local network connectivity to Shelly devices (HTTP)
+- Internet connectivity for the SmartThings REST API
+- A registered SmartThings application (Client ID / Client Secret) and a
+  Personal Access Token; see the
+  [SmartThings Developer Workspace](https://smartthings.developer.samsung.com/)
+
+---
+
+## Installation
+
+### 1. Install Python dependencies
 
 ```bash
 pip install -r requirements.txt
 ```
 
-또는 직접 설치하려면:
+Or install the primary packages directly:
 
 ```bash
 pip install requests pandas matplotlib aiohttp
 ```
 
-### 2. 파일 구조
+### 2. Project layout
 
 ```
-프로젝트 폴더/
-├── main.py                # ★ 통합 진입점 (Shelly + SmartThings + 대시보드)
-├── shelly_collector.py    # Shelly 수집 (SMP01~12)
-├── smartthings_worker.py  # SmartThings 수집 (SMP13~19 / MS / DS / Vacuum / Camera)
-├── dashboard.py           # tkinter 대시보드
-├── smartthings_auth.py    # SmartThings 최초 OAuth (1회 실행)
-├── config.json            # 템플릿 (placeholder 값, GitHub 에 커밋됨)
-├── config.local.json      # 실제 값 (git-ignored, 사용자가 직접 생성)
-├── run_collector.sh       # 자동 재시작 스크립트 (선택)
+plug-collection/
+├── main.py                # Unified entry point (Shelly + SmartThings + dashboard)
+├── shelly_collector.py    # Shelly acquisition (SMP01–SMP12)
+├── smartthings_worker.py  # SmartThings acquisition (SMP13–SMP19 / MS / DS / vacuum / camera)
+├── dashboard.py           # Tkinter dashboard
+├── smartthings_auth.py    # One-time SmartThings OAuth bootstrap
+├── run_persistent.py      # Persistent supervisor (auto-restart wrapper)
+├── run_collector.sh       # Shell-based auto-restart launcher (optional)
+├── config.json            # Configuration template (placeholder values; committed to VCS)
+├── config.local.json      # User-specific values (git-ignored; created by the user)
 ├── requirements.txt
-└── (데이터 저장 위치는 config.json 의 CSV_BASE_DIR 등으로 지정)
+└── README.md
 ```
 
-### 3. 설정 파일 준비
+---
 
-레포지토리의 `config.json` 은 placeholder 값이 들어있는 **템플릿**입니다. 실제 값은 `config.local.json` 에 저장하며, 이 파일은 `.gitignore` 로 제외되어 GitHub 에 올라가지 않습니다.
+## Configuration
 
-```bash
+The repository ships `config.json` as a **template with placeholder values**.
+User-specific values (credentials, absolute paths) should be placed in a
+separate file named `config.local.json`, which is excluded from version control
+via `.gitignore`.
+
+At runtime, all modules load `config.local.json` if it exists and fall back to
+`config.json` otherwise.
+
+### 1. Create your local configuration
+
+```powershell
 # Windows PowerShell
 Copy-Item config.json config.local.json
+```
 
+```bash
 # Linux / macOS / Git Bash
 cp config.json config.local.json
 ```
 
-복사한 뒤 `config.local.json` 을 열어 `CLIENT_ID`, `CLIENT_SECRET`, `PAT_TOKEN`, 각 경로(`LOG_FILE`, `CSV_BASE_DIR`, ...) 를 실제 값으로 채우세요. 코드는 `config.local.json` 이 존재하면 그 파일을, 없으면 `config.json` 을 로드합니다.
+### 2. Fill in the required fields in `config.local.json`
 
-### 4. SmartThings 토큰 발급 (최초 1회)
+| Key | Description |
+|---|---|
+| `CLIENT_ID` | SmartThings OAuth Client ID |
+| `CLIENT_SECRET` | SmartThings OAuth Client Secret |
+| `PAT_TOKEN` | SmartThings Personal Access Token (fallback for REST calls) |
+| `REDIRECT_URI` | OAuth redirect URI (`https://httpbin.org/get` works for CLI use) |
+| `LOG_FILE` | Absolute path for the SmartThings worker log file |
+| `TOKEN_FILE` | Absolute path where the OAuth token is persisted |
+| `CSV_BASE_DIR` | Absolute base directory for CSV output |
+| `METADATA_FILE` | Absolute path for the device-metadata JSON |
+| `BAN_LIST_FILE` | Absolute path for the ban-list JSON |
+| `CLIP_DIR` | Absolute directory for camera clips |
+| `DEVICE_UPDATE_INTERVAL` | Device-list refresh interval (seconds), default `600` |
+| `DEVICE_STATUS_INTERVAL` | Device-status polling interval (seconds), default `60` |
+| `MAX_RETRIES` | Maximum retry count for transient failures, default `5` |
+| `BASE_RETRY_WAIT` | Initial exponential-backoff wait (seconds), default `5` |
+| `MAX_RETRY_WAIT` | Maximum exponential-backoff wait (seconds), default `60` |
 
-`config.local.json` 에 `CLIENT_ID`, `CLIENT_SECRET` 을 채운 뒤:
+### 3. Obtain the initial OAuth token (once)
+
+After filling in `CLIENT_ID` and `CLIENT_SECRET`:
 
 ```bash
 python smartthings_auth.py
 ```
 
-이 명령은 OAuth 토큰을 발급하여 `config.json` 의 `TOKEN_FILE` 경로에 저장합니다. `refresh_token` 만료 (29 일 무활동) 전까지 자동 갱신되므로 평소에는 다시 실행할 필요가 없습니다.
+This command performs the OAuth flow and writes the token to the path specified
+by `TOKEN_FILE`. The `refresh_token` is auto-renewed for as long as the
+collector is running; it expires only after 29 days of inactivity.
 
 ---
 
-## ▶️ 실행 방법
+## Running the Collector
 
-### 방법 1 — 통합 실행 (권장)
+### Option 1 — Unified execution (recommended)
 
 ```bash
-# 대시보드 포함 (tkinter)
+# With desktop dashboard (Tkinter)
 python main.py
 
-# UI 없이 백그라운드 수집만
+# Headless (background collection only)
 python main.py --headless
 ```
 
-- Shelly · SmartThings 두 워커가 한 프로세스 안의 데몬 스레드로 동시 동작
-- `Ctrl+C` 로 안전 종료 (두 워커 모두 cleanup 후 종료)
+The Shelly and SmartThings workers run concurrently as daemon threads within
+a single process. `Ctrl+C` triggers a graceful shutdown of both workers.
 
-### 방법 2 — Shelly 단독 실행
-
-대시보드/SmartThings 없이 Shelly 만 따로 돌리고 싶을 때:
+### Option 2 — Shelly-only mode
 
 ```bash
 python shelly_collector.py
 ```
 
-### 방법 3 — 자동 재시작 (장기 수집)
+### Option 3 — Persistent auto-restart
 
 ```bash
-# Linux/Mac
+# Linux / macOS
 chmod +x run_collector.sh
 ./run_collector.sh
 
@@ -114,9 +177,12 @@ chmod +x run_collector.sh
 bash run_collector.sh
 ```
 
-내부적으로 `python main.py --headless` 를 반복 실행하므로 프로세스가 죽어도 즉시 재기동됩니다.
+The script repeatedly re-invokes `python main.py --headless`, so the process
+is restarted immediately after any unexpected termination.
+Alternatively, `python run_persistent.py` provides the same behavior in pure
+Python.
 
-### 방법 4 — systemd 서비스 (Linux)
+### Option 4 — systemd service (Linux)
 
 `/etc/systemd/system/plug-collector.service`:
 
@@ -144,78 +210,87 @@ sudo journalctl -u plug-collector -f
 
 ---
 
-## 💾 데이터 저장 구조
+## Data Output Structure
 
-`config.json` 의 `CSV_BASE_DIR` 아래에 **일자별 폴더 + 디바이스별 CSV** 가 저장됩니다 (합본 CSV 는 없음).
+CSV files are written under the directory specified by `CSV_BASE_DIR`,
+partitioned by date (`YYYYMMDD`) and by device. No combined/rollup files are
+produced by the collector; downstream aggregation is left to analysis code.
 
 ```
-D:\smartthings_data\csv_data\
-├── 20260511\
-│   ├── SMP01_9070694ae97c_20260511.csv           # Shelly plug (1s)
+<CSV_BASE_DIR>/
+├── 20260511/
+│   ├── SMP01_9070694ae97c_20260511.csv                       # Shelly plug (1 s)
 │   ├── SMP02_907069496a08_20260511.csv
 │   ├── ...
-│   ├── SMP13_<deviceId>_20260511.csv             # SmartThings plug (60s + history)
+│   ├── SMP13_<deviceId>_20260511.csv                         # SmartThings plug (60 s + history)
 │   ├── SMP14_<deviceId>_20260511.csv
 │   ├── ...
-│   ├── MS1_<deviceId>_20260511.csv               # Motion sensor (event-driven)
-│   ├── DS1_<deviceId>_20260511.csv               # Door sensor (event-driven)
-│   ├── Stick vacuum_<deviceId>_20260511.csv      # Vacuum (60s)
-│   ├── Stick vacuum_<deviceId>_20260511_dustbin_events.csv   # 먼지통 비움 이벤트만
-│   └── Camera_20260511.csv                       # 모든 카메라 motion/sound 이벤트 합본
-├── logs\
-│   ├── collector_YYYYMMDD.log                    # Shelly 워커 로그
-│   └── smartthings.log                           # SmartThings 워커 로그 (config.json LOG_FILE)
-└── 20260512\
+│   ├── MS1_<deviceId>_20260511.csv                           # Motion sensor (event-driven)
+│   ├── DS1_<deviceId>_20260511.csv                           # Door sensor (event-driven)
+│   ├── Stick vacuum_<deviceId>_20260511.csv                  # Vacuum (60 s)
+│   ├── Stick vacuum_<deviceId>_20260511_dustbin_events.csv   # Dustbin-empty events only
+│   └── Camera_20260511.csv                                   # All cameras: motion / sound events
+├── logs/
+│   ├── collector_YYYYMMDD.log                                # Shelly worker log
+│   └── smartthings.log                                       # SmartThings worker log (config LOG_FILE)
+└── 20260512/
     └── ...
 ```
 
-### CSV 헤더 (대표)
+### CSV Schema (representative)
 
-| 종류 | 헤더 |
+| Category | Columns |
 |---|---|
-| SMP01~12 (Shelly) | `Timestamp, Power (W), Energy (Wh), Energy Inc (Wh), Voltage (V), Current (A), Temp (C)` |
-| SMP13~19 (SmartThings) | `Timestamp, Label, Location, Room, Switch, Power (W), Energy (Wh)` |
-| MS* (Motion) | `Timestamp, Label, Location, Room, Motion, Temperature (°C)` |
-| DS* (Door) | `Timestamp, Label, Location, Room, Contact, Temperature (°C), Battery (%)` |
+| SMP01–SMP12 (Shelly) | `Timestamp, Power (W), Energy (Wh), Energy Inc (Wh), Voltage (V), Current (A), Temp (C)` |
+| SMP13–SMP19 (SmartThings) | `Timestamp, Label, Location, Room, Switch, Power (W), Energy (Wh)` |
+| MS\* (motion) | `Timestamp, Label, Location, Room, Motion, Temperature (°C)` |
+| DS\* (contact) | `Timestamp, Label, Location, Room, Contact, Temperature (°C), Battery (%)` |
 | Vacuum | `Timestamp, Label, Location, Room, Power (W), Energy (Wh), Cleaner State, Dustbin State, Dustbin Last Emptied (UTC)` |
 | Camera | `Timestamp, Camera, Motion, Sound` |
 
-> SMP13~19 CSV 한 파일에는 60 초 status polling 라인(초 단위 타임스탬프) 과 history API 이벤트(ms 단위 타임스탬프) 가 함께 쌓입니다. 분석 시 그대로 정렬해서 쓰면 됩니다.
+> **Note.** A SmartThings plug CSV (`SMP13`–`SMP19`) interleaves two record
+> types: (i) 60-second `status` polls with second-resolution timestamps and
+> (ii) event records from the history API with millisecond-resolution
+> timestamps. Downstream analysis code can simply sort by `Timestamp`.
 
 ---
 
-## 📊 모니터링
+## Monitoring
 
-### 1. 데스크톱 대시보드
+### 1. Desktop dashboard
 
 ```bash
 python main.py
 ```
 
-- 상단 카드: **SMP (live)** / **SMP OK** / **SMP Fail** (Shelly + SmartThings 합산)
-- 표: 라벨 / Source (Shelly·SmartThings) / Type (Plug·Motion·Door·Vacuum·Camera) / Detail (실시간 값) / Status / Last Updated
-- 더블클릭: 디바이스별 그래프 (Today / 3 Days / 7 Days)
+- Top summary cards: **SMP (live)**, **SMP OK**, **SMP Fail**
+  (aggregated across Shelly and SmartThings plugs)
+- Table columns: Label / Source (Shelly, SmartThings) / Type (Plug, Motion,
+  Door, Vacuum, Camera) / Detail (current reading) / Status / Last Updated
+- Double-clicking a row opens a per-device time-series plot
+  (Today / 3 days / 7 days)
 
-### 2. 로그 파일
+### 2. Log files
 
 ```bash
-# Shelly 워커 (1초 수집)
-tail -f D:\smartthings_data\csv_data\logs\collector_YYYYMMDD.log
+# Shelly worker (1 s collection)
+tail -f <CSV_BASE_DIR>/logs/collector_YYYYMMDD.log
 
-# SmartThings 워커 (60초 수집 + history)
-tail -f D:\smartthings_data\logs\smartthings.log   # config.json 의 LOG_FILE 경로
+# SmartThings worker (60 s polling + history)
+tail -f <LOG_FILE_from_config>
 
-# 에러만 찾기
-grep ERROR D:\smartthings_data\csv_data\logs\collector_*.log
-grep ERROR D:\smartthings_data\logs\smartthings.log
+# Filter for errors
+grep ERROR <CSV_BASE_DIR>/logs/collector_*.log
+grep ERROR <LOG_FILE_from_config>
 ```
 
-> Windows PowerShell 에서는 `Get-Content <path> -Tail 20 -Wait` 가 `tail -f` 와 유사합니다.
+> On Windows PowerShell, `Get-Content <path> -Tail 20 -Wait` is the closest
+> analogue to `tail -f`.
 
-### 3. 프로세스 확인
+### 3. Process check
 
 ```bash
-# Linux/Mac
+# Linux / macOS
 ps aux | grep main.py
 
 # Windows PowerShell
@@ -224,18 +299,18 @@ Get-Process python | Where-Object { $_.MainWindowTitle -match "main.py" }
 
 ---
 
-## 📈 데이터 분석 예시
+## Analysis Examples
 
-디바이스별 CSV 를 pandas 로 합쳐 분석하는 패턴입니다.
+The following pandas snippets illustrate common access patterns over the
+collected CSV files.
 
-### 1. 특정 SMP 의 일자 전체 로드
+### 1. Load an entire day for a single plug
 
 ```python
 import pandas as pd
 from pathlib import Path
 
 BASE = Path(r"D:\smartthings_data\csv_data")
-# 며칠치 모으기 (예: 2026-05-09 ~ 2026-05-11)
 days = ["20260509", "20260510", "20260511"]
 label = "SMP05"
 
@@ -245,14 +320,13 @@ for d in days:
         df = pd.read_csv(p)
         df["Timestamp"] = pd.to_datetime(df["Timestamp"])
         frames.append(df)
-smp05 = pd.concat(frames).sort_values("Timestamp").reset_index(drop=True)
 
-# 시간별 평균 전력
+smp05 = pd.concat(frames).sort_values("Timestamp").reset_index(drop=True)
 hourly = smp05.set_index("Timestamp")["Power (W)"].resample("1H").mean()
 print(hourly.tail())
 ```
 
-### 2. SMP 전체를 한 데이터프레임으로 합치기
+### 2. Aggregate all plugs into a single DataFrame
 
 ```python
 import pandas as pd
@@ -264,7 +338,7 @@ plug_files = sorted(BASE.joinpath(day).glob("SMP*_*.csv"))
 
 per_plug = {}
 for p in plug_files:
-    label = p.stem.split("_")[0]      # SMP01 / SMP13 ...
+    label = p.stem.split("_")[0]      # SMP01 / SMP13 / ...
     df = pd.read_csv(p)
     df["Timestamp"] = pd.to_datetime(df["Timestamp"])
     per_plug[label] = df.set_index("Timestamp")["Power (W)"]
@@ -274,7 +348,7 @@ power_all["total"] = power_all.sum(axis=1)
 print(power_all.resample("1min").mean().tail())
 ```
 
-### 3. Motion / Door 이벤트 카운트
+### 3. Count motion / contact events
 
 ```python
 import pandas as pd
@@ -290,90 +364,143 @@ print(f"MS1 active events today: {active_count}")
 
 ---
 
-## 🔧 문제 해결
+## Troubleshooting
 
-### 1) 대시보드에 motion / door / vacuum / camera 가 사라짐
+### 1. Motion / door / vacuum / camera rows disappear from the dashboard
 
-- 보통 같은 `iid` 가 두 번 insert 되어 `_refresh` 가 예외를 던지는 경우입니다.
-- 최근 코드에는 라벨 단위 추가 dedupe + `_safe_insert` 가드가 들어가 있어 다시 발생하지 않지만, 발생 시 `D:\smartthings_data\logs\smartthings.log` 의 `[ERROR] Dashboard refresh error: ...` 로그를 확인하세요.
+This is typically caused by inserting the same `iid` into the Treeview twice,
+which raises an exception inside `_refresh`. Recent versions include per-label
+de-duplication and a `_safe_insert` guard, so the issue should no longer be
+observed. If it recurs, inspect the SmartThings worker log for
+`[ERROR] Dashboard refresh error: ...`.
 
-### 2) Shelly 플러그 "Connection timeout"
+### 2. Shelly plug reports "Connection timeout"
 
 ```bash
-# 1. 플러그 IP 핑
+# 1. Ping the device
 ping 192.168.0.172
 
-# 2. HTTP 직접 호출
+# 2. Query the HTTP endpoint directly
 curl http://192.168.0.172/rpc/Switch.GetStatus?id=0
 
-# 3. WiFi 신호 점검 / 공유기 가까이로 이동 / 중계기 사용
+# 3. If unstable, verify Wi-Fi signal strength or add a repeater
 ```
 
-### 3) SmartThings 토큰 만료
+### 3. SmartThings `refresh_token` expired
 
-로그에 `refresh_token has expired ...` 가 보이면:
+If the log contains `refresh_token has expired ...`:
 
 ```bash
 python smartthings_auth.py
 ```
 
-`refresh_token` 은 29 일 동안 사용하지 않으면 만료됩니다.
+The `refresh_token` expires after 29 days without use.
 
-### 4) SmartThings 401 / 403 반복
+### 4. Repeated SmartThings 401 / 403 responses
 
-`config.json` 의 `CLIENT_ID`, `CLIENT_SECRET` 이 올바른지 확인하고, SmartThings Developer Workspace 에서 앱의 scope 에 `r:devices:*`, `r:locations:*` 가 포함되어 있는지 점검하세요.
+Verify that `CLIENT_ID` and `CLIENT_SECRET` in `config.local.json` are correct
+and that the SmartThings application has the OAuth scopes `r:devices:*` and
+`r:locations:*` enabled in the Developer Workspace.
 
-### 5) 디스크 용량 부족
+### 5. Disk-space pressure
 
-```bash
-# 오래된 일자 폴더 압축
+```powershell
+# Compress old date-partitioned folders
 Compress-Archive D:\smartthings_data\csv_data\20260301 D:\backup\20260301.zip
 
-# 또는 삭제
+# Or remove them
 Remove-Item -Recurse D:\smartthings_data\csv_data\20260301
 ```
 
-플러그 한 개 (Shelly, 1초 수집) 의 하루 CSV 는 약 0.5 MB 정도, SmartThings 플러그/센서들은 그보다 훨씬 작습니다.
+Approximate storage cost per device per day:
+Shelly plug (1 s) ≈ 0.5 MB; SmartThings plugs and sensors are considerably
+smaller.
 
-### 6) 프로그램이 자꾸 멈춤
+### 6. The collector hangs or stops producing data
 
 ```bash
-# Shelly 로그에서 에러 검색
-grep ERROR D:\smartthings_data\csv_data\logs\collector_*.log
-
-# SmartThings 로그에서 에러 검색
-grep ERROR D:\smartthings_data\logs\smartthings.log
+grep ERROR <CSV_BASE_DIR>/logs/collector_*.log
+grep ERROR <LOG_FILE_from_config>
 ```
 
-- 자동 재시작이 필요하면 `run_collector.sh` 또는 systemd 서비스를 사용하세요.
+If an auto-restart supervisor is required, use `run_collector.sh`,
+`run_persistent.py`, or the systemd unit described above.
 
 ---
 
-## 📝 일일 체크 (예시)
+## Operational Notes
 
-```bash
-# 1. 대시보드 열어 SMP OK / Fail / SmartThings 행 확인 (수동)
+### Daily check (example)
+
+```powershell
+# 1. Open the dashboard and inspect SMP OK / Fail counters
 python main.py
 
-# 2. 디스크 용량 (Windows)
+# 2. Check disk usage (Windows)
 Get-PSDrive D | Select-Object Used,Free
 
-# 3. 최근 SmartThings 로그
+# 3. Inspect the latest SmartThings log entries
 Get-Content D:\smartthings_data\logs\smartthings.log -Tail 30
 ```
 
----
+### Shutdown and archiving
 
-## 🎯 수집 종료 / 데이터 보관
+```powershell
+# 1. Stop the collector
+#    - Close the dashboard window, or send Ctrl+C in the console
 
-```bash
-# 1. 종료
-# - 대시보드 창 닫기 또는 콘솔에서 Ctrl+C
-
-# 2. 백업 (PowerShell, 일자 폴더 통째)
+# 2. Archive collected data (PowerShell, whole-day folders)
 Compress-Archive D:\smartthings_data\csv_data\* D:\backup\csv_data_$(Get-Date -Format yyyyMMdd).zip
 ```
 
 ---
 
-**행운을 빕니다! 🍀**
+## Citation
+
+If you use this software or the associated dataset in a research context,
+please cite the following work:
+
+Kim, J., Lee, H., Lee, J., Roh, J., & Hwang, E. (2026).
+*Ambient sensor time-series data for occupancy and activity recognition in a
+laboratory workspace.*
+
+BibTeX:
+
+```bibtex
+@misc{kim2026ambient,
+  title        = {Ambient sensor time-series data for occupancy and activity
+                  recognition in a laboratory workspace},
+  author       = {Kim, Jeein and Lee, Haewon and Lee, Joyoung and
+                  Roh, Janghyun and Hwang, Euiseok},
+  year         = {2026},
+  howpublished = {\url{https://github.com/lime9903/data-collection}},
+  note         = {Version v1.0.0}
+}
+```
+
+A machine-readable `CITATION.cff` is also provided in the repository root,
+which GitHub renders as a "Cite this repository" widget.
+
+### Authors and Affiliations
+
+- **Jeein Kim**$^{1}$, **Haewon Lee**$^{2}$, **Joyoung Lee**$^{1}$,
+  **Janghyun Roh**$^{1}$, **Euiseok Hwang**$^{1,2,*}$
+- $^{1}$ Department of AI Convergence, Gwangju Institute of Science and
+  Technology, Gwangju, 61005, South Korea
+- $^{2}$ Department of Electrical Engineering and Computer Science,
+  Gwangju Institute of Science and Technology, Gwangju, 61005, South Korea
+- $^{*}$ Corresponding author: <euiseokh@gist.ac.kr>
+
+---
+
+## License
+
+This project is released under the MIT License. See the [`LICENSE`](LICENSE)
+file in the repository root for the full text.
+
+---
+
+## Acknowledgments
+
+This work was supported by the National Research Foundation of Korea (NRF)
+grant funded by the Korea government (MSIT) (**RS-2024-00349582**).
